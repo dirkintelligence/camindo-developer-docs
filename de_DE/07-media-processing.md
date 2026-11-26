@@ -245,7 +245,11 @@ protokolliert.
 
 Der Schlüssel (`paths.watermark_key_file`, Modus `0600`) entscheidet, ob sich ein
 Wasserzeichen lesen lässt; `camindo.php watermark key` legt ihn an und überschreibt nie.
-Das Programm bekommt ihn per `-key-file`, nie auf der Kommandozeile. `watermark detect`
+Das Programm bekommt ihn per `-key-file`, nie auf der Kommandozeile. Jeder Aufruf läuft mit
+`GOMAXPROCS` = `paths.watermark_threads` (Vorgabe 1; ein gesetztes `GOMAXPROCS` der Umgebung
+bleibt): Go startet sonst bis zu einen Thread je Kern der Maschine, was auf Shared Hosting das
+Prozesslimit sprengt („failed to create new OS thread“) und dort wegen der CPU-Drosselung
+zudem langsamer ist. `watermark detect`
 und `Watermark::detect()` liefern das JSON des Programms plus die Instanzen zum Code
 (`instancesForCode()`). Im Backend prüft das Core-Modul `Watermark` hochgeladene Bilder
 (`WatermarkBackend`): Typ per `finfo`, höchstens 30 MB, nur die temporäre Upload-Datei,
@@ -478,6 +482,7 @@ Template mit `type = 'scheduler'` als Adresse (`/0,name`) immer mit 404, und
     'mysqldump' => '/usr/bin/mysqldump',
     'watermark' => '/opt/image-watermark/image-watermark',  // '' = aus
     'watermark_key_file' => '/pfad/zum/projekt/.camindo-watermark.key',
+    'watermark_threads' => 1,   // GOMAXPROCS von image-watermark
 ],
 ```
 

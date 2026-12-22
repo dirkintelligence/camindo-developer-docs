@@ -61,17 +61,27 @@ With `attach()` the API sees exactly what the user sees and leaves the user's tr
 Only then are there preview links – they depend on a backend session
 ([14](14-security-web.md#fixed-backend-domain)).
 
-**Hiding encrypted fields:** `ApiContext::maskEncrypted(true)` – e.g. for a language
-model that should not carry the content to a provider – outputs the content of fields of
-type `encrypted` only as `ApiContext::ENCRYPTED_PLACEHOLDER` (`[encrypted]`): in
-`ApiValues` (`record.info`, results of `DatasetApi`), in list columns and labels of
-`record.search`, in record labels (head of `record.info`, `recordRef()`), in before/after of `record.info` (tab `history`) and
-`audit.history` (`AuditDiff::plainChanges()`). Only the output is masked – reading and
-saving work internally with the real values, working copies stay untouched. If the
-placeholder comes back as a value, `record.update`/`create`/`copy` leave the field
-unchanged (warning) and `DatasetWriter` skips it as unchanged. Searching by the value
+**Hiding protected fields:** `ApiContext::maskProtected(true)` – e.g. for a language
+model that should not carry the content to a provider – outputs the content of protected
+fields only as a placeholder: fields of type `encrypted` as
+`ApiContext::ENCRYPTED_PLACEHOLDER` (`[encrypted]`), fields with `details.personal`
+(“Contains personal data”, `Field::isPersonal()`; thumbnails inherit the flag of their
+upload field) as `ApiContext::PERSONAL_PLACEHOLDER` (`[personal data]`). Of a file only
+the file name is replaced, size and type stay. `ApiContext::isMasked($colDef)` decides
+per field, `maskedFields($areaId)` returns the protected fields of an area (name →
+placeholder) for places that only know the field name. Masked are `ApiValues`
+(`record.info`, results of `DatasetApi`), list columns and labels of `record.search`,
+record labels (head of `record.info`, `recordRef()`, `audit.search`, `audit.history`,
+`trash.list`), the full text (as soon as a protected field is in the area) and
+before/after of `record.info` (tab `history`) and `audit.history`
+(`AuditDiff::plainChanges()`). Only the output is masked – reading and saving work
+internally with the real values, working copies stay untouched. If a placeholder comes
+back as a value, `record.update`/`create`/`copy` leave the field unchanged (warning) and
+`DatasetWriter` skips it as unchanged. Searching by the value of an encrypted field
 (comparison via the HMAC) remains possible. `end()` switches the mask off; the assistant
-of the module Ai sets it from `ai.decrypt` on every `attach()`.
+of the module Ai sets it on every `attach()` – switched off only with `ai.decrypt = true`
+and a local provider. `maskEncrypted()` / `masksEncrypted()` are the former names
+(aliases).
 
 ## Calling
 
@@ -103,6 +113,7 @@ left open is rolled back.
 | `open_in_backend` | the user still has the record open in an edit form |
 | `validation` | validation failed – details in `errors` |
 | `invalid_param` | unknown method or parameter |
+| `personal_data` | the content is protected (encrypted or personal, `ApiContext::maskProtected()`) |
 | `internal` | unexpected error |
 
 `errors` is a list of `field`, `language` (code), `label` and `message`
@@ -138,9 +149,17 @@ the overview.
 | `record.delete` | `record_id`, `with_childs`, `unlock` | recycle bin (`deleted`) or background process (`background`) |
 | `record.restore` | `record_id` | back from the recycle bin, as in the recycle bin module; unique values taken in the meantime (slug, `unique`) → validation error listing all conflicts, nothing is restored |
 | `record.message` | `record_id`, `to` (id or name), `subject`, `body` | internal message, the record is linked |
-| `record.preview_url` | `record_id`, `language` | preview address – only after `attach()` |
+| `record.preview_url` | `record_id`, `language`, `template` | preview address – only after `attach()`; with `template` (id or `area.name`) through another template, if the frontend allows it for the record (chosen on the record, default of the area or `override`) – otherwise a validation error instead of an address that answers 404 |
 | `record.batch` | `area_id`, `mode` (`edit`, `move`, `delete`, `thumbnails` – only areas with a thumbnail field), scope: `ids` \| `filter`/`filterop`/`filtermode` \| `all`; `data`, `relations`, `files`, `parent_id`, `previous_id` (edit – tree fields: the records are appended to the parent record or placed after the predecessor in their current order), `target_area_id`, `mapping`, `auto_map` (move), `simulate`, `background` (`auto`, `yes`, `no`) | `total`, `done`, `failed`, `errors` per record – or `background.token`; extra right "batch processing" |
 | `record.export_fields` | `area_id`, `type` (`csv`, `docx`), `mode` (DOCX: `translate`, `proofread`) | selectable field keys with preselection and subfields |
+| `record.image` | `record_id`, `field` (upload or thumbnail field), `language`, `size` (100–1568) | image to look at: a fitting thumbnail (at least ¾ of the wanted size) or rendered from the original (GD, otherwise `Magick::renderPreview()`), always re-encoded without metadata as JPEG into `paths.tmp_dir` – `path`, `media_type`, `width`, `height`, `source`; never the original. With `maskProtected()` error `personal_data` for protected fields |
+| `record.image_edit` | `record_id`, `field` (upload field), `language`, `rotate`, `gamma`, `crop` ({x, y, w, h} as fractions), `width`, `height`, `unlock`, `simulate` | image editing as on the info page (`ImageEditService`, the same code as the backend): from the original, thumbnails anew; locked like the edit form for the time of the call only; trial run with `after` (size) and `preview_path` (small preview in `paths.tmp_dir`); protected fields: `personal_data` |
+| `record.thumbnail_crop` | `record_id`, `field` (thumbnail field), `language`, `crop` (empty = automatic), `unlock`, `simulate` | section of a thumbnail like “Define section” – only with a Magick converter with a target size |
+| `record.import_prepare` | `area_id` (0 = global, superusers), `handover` (token of `RecordImport::handover()`) or `serverfile` (var/upload) | import file into an import directory: `token`, `files` – without a source the files in var/upload |
+| `record.import_analyze` | `token`, `file`, `area_id`, `settings` (CSV) | without example values: CSV columns with suggestion, `rows`, `targets`; XML header, areas, records; DOCX |
+| `record.import_sample` | `token`, `file`, `area_id`, `mapping` (column → target field), `rows` (at most 20) | sample rows after the mapping; with `maskProtected()` columns with a protected target field as placeholder, without target field as `[not imported]` |
+| `record.import` | `token`, `file`, `area_id`, `mode`, `mapping`, `settings`, `header`, `skip`, `limit`, `source_area_id` (XML), `parent_id`, `previous_id`, `force`, `simulate`, `background` | import via `RecordImport::run()` (trial run: `analyze()`, without value checks); labels and messages masked; origin in the audit log `{channel}-import`; the import directory is removed afterwards |
+| `record.import_global` | `token`, `file`, `areas`, `folder_id`, `instance_id`, `converters`, `simulate`, `background` | XML with structures like the global form – superusers |
 | `record.export` | `area_id`, `type` (`csv`, `docx`, `xml`), scope `ids` or `filter` (otherwise all), `fields`, `languages` (CSV: codes; DOCX: [from, to], for proofreading the languages of the texts – empty = all), `options` (`header`, `bom`, `separator`, `enclosure`, `eol`; XML: `files`; DOCX: `mode` = `translate` (default) or `proofread` (all text fields, re-import per field and language), `split` = one record per file, `thumbnail` = name of a thumbnail field whose image identifies each record – ignored by the import), `background` | `zip`, `path`, `size`, `records`, `valid_until` – or `background.token`; rights as in the form |
 | `record.exports` | – | existing export files |
 | `system.processes`, `system.process`, `system.process_abort` | `token` | own background processes: `status` (`running`, `finished`, `timeout`, `failed`), `progress`, `message` |
@@ -151,10 +170,11 @@ the overview.
 | `language.*`, `status.*`, `instance.*` | `id`, `data`, `with_schema`, `simulate` | languages (list, info, create, update), status (list, create, update), instances (list, info, update) |
 | `converter.*` | `processor`, `id`, `data`, `simulate` | processors (compact list, settings per processor via `processor_info`); list converters (compact: label, processor, target size), read, create, change |
 | `scheduler.*` | `type`, `id`, `data`, `simulate` | read, create, change tasks (without password); `scheduler.run` starts a run (`token`) |
-| `template.*` | `area_id`, `id`, `data`, `simulate` | template areas; read templates (with code), create, change – trial run with `compile_errors` |
+| `template.*` | `area_id`, `id`, `data`, `simulate` | template areas; read templates (with code and assignments `access`), create, change – trial run with `compile_errors`; `template.delete` to the trash, the trial run names the usages (`usage`: areas with role, instances, scheduled tasks, records – `Template::usage()`); `template.access` (`areas`: `area_id` → `default`/`selectable`/`override`, `standalone`, `type`) via `Template::saveAccess()`, areas not named stay |
 | `audit.search` | `action`, `object_type`, `object_id`, `area_id`, `admin_id`, `origin`, `from`, `to` (Y-m-d or Y-m-d H:i, time zone of the user; `to` inclusive), `search`, `field`, `oldest_first`, `skip`, `limit` | entries without values (`fields` = changed fields), `total`, `next_skip`; for records and areas the current `state` (`active`, `trash`, `purged`) |
 | `audit.history` | `object_id`, `object_type` (default `record`), `oldest_first` (default true), `skip`, `limit`, `truncate`, `verify` | complete history with before/after (`AuditDiff::plainChanges()`), also of deleted and purged records; `object.state` with `deleted_at`, `expires_at`, `restorable`, `area_in_trash`; `verify` checks the hash chain (superusers) |
-| `trash.list` | `all` (superusers), `search`, `area_id`, `limit` | recycle bin like the module (roots of each delete operation): label, area, `deleted_at`, `deleted_by`, `children`, `expires_at`; superusers also get deleted areas and input fields (`fields`: `field_id`, `name`, `type`, `area`, `counter_field`, `thumbnails`) – records back with `record.restore`, fields only via the module |
+| `trash.list` | `all` (superusers), `search`, `area_id`, `limit` | recycle bin like the module (roots of each delete operation): label, area, `deleted_at`, `deleted_by`, `children`, `expires_at`; deleted templates (`templates`); superusers also get deleted areas and input fields (`fields`: `field_id`, `name`, `type`, `area`, `counter_field`, `thumbnails`) |
+| `trash.restore` | `table` (`record`, `template`, `area`, `field`), `id` | back from the recycle bin via `Trash::restore()` – the same path as the module, only what `trash.list` shows to the user; name and value conflicts → validation error |
 
 **Audit log and recycle bin:** for superusers `audit.*` (module Audit, `AuditApi`)
 checks the same script as the interface (`Access::script('Audit', 'index.php')`) and shows
@@ -187,11 +207,11 @@ Every method carries a ***severity*** (`ApiMethod::LEVEL_*`, returned as `level`
 | Level | Constant | Methods |
 |---|---|---|
 | 0 | `LEVEL_READ` | read, create, copy, export – all not listed |
-| 1 | `LEVEL_CHANGE` | `record.update`, `record.restore`, `record.message`, `system.process_abort`, `scheduler.run` |
-| 2 | `LEVEL_DELETE` | `record.delete` (trash) |
+| 1 | `LEVEL_CHANGE` | `record.update`, `record.restore`, `trash.restore`, `record.image_edit`, `record.thumbnail_crop`, `record.message`, `system.process_abort`, `scheduler.run` |
+| 2 | `LEVEL_DELETE` | `record.delete`, `template.delete` (trash) |
 | 3 | `LEVEL_MOVE` | `record.move` – can only be undone via a detour |
-| 4 | `LEVEL_MASS` | `record.batch` |
-| 5 | `LEVEL_ADMIN` | creating and changing in administration: `area.create/update/copy/access_update`, `field.create/update/convert`, `language.create/update`, `status.create/update`, `instance.update`, `converter.create/update`, `scheduler.create/update`, `template.create/update` |
+| 4 | `LEVEL_MASS` | `record.batch`, `record.import` |
+| 5 | `LEVEL_ADMIN` | creating and changing in administration: `area.create/update/copy/access_update`, `field.create/update/convert`, `language.create/update`, `status.create/update`, `instance.update`, `converter.create/update`, `scheduler.create/update`, `template.create/update/access`, `record.import_global` |
 
 ### Writing
 

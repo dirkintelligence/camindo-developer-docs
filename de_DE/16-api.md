@@ -62,19 +62,28 @@ Mit `attach()` sieht die API genau, was der Benutzer sieht, und hinterlässt sei
 Nur dann gibt es Vorschau-Links – sie hängen an einer Backend-Session
 ([14](14-security-web.md#feste-backend-domain)).
 
-**Verschlüsselte Felder verbergen:** `ApiContext::maskEncrypted(true)` – etwa für ein
-Sprachmodell, das die Inhalte nicht zu einem Anbieter tragen soll – gibt den Inhalt von
-Feldern des Typs `encrypted` nur als `ApiContext::ENCRYPTED_PLACEHOLDER` (`[encrypted]`)
-aus: in `ApiValues` (`record.info`, Ergebnisse von `DatasetApi`), in Listenspalten und
-Bezeichnungen von `record.search`, in Datensatz-Bezeichnungen (Kopf von `record.info`,
-`recordRef()`), im Vorher/Nachher von
-`record.info` (Reiter `history`) und `audit.history` (`AuditDiff::plainChanges()`).
-Maskiert wird nur die Ausgabe – Lesen und Speichern arbeiten intern mit den echten Werten,
-Arbeitskopien bleiben unberührt. Kommt der Platzhalter als Wert zurück, lassen
-`record.update`/`create`/`copy` das Feld unverändert (Warnung) und `DatasetWriter`
-überspringt es als unverändert. Suchen nach dem Wert (Vergleich über den HMAC) bleibt
-möglich. `end()` schaltet die Maske ab; der Assistent des Moduls Ai setzt sie nach
-`ai.decrypt` bei jedem `attach()`.
+**Geschützte Felder verbergen:** `ApiContext::maskProtected(true)` – etwa für ein
+Sprachmodell, das die Inhalte nicht zu einem Anbieter tragen soll – gibt den Inhalt
+geschützter Felder nur als Platzhalter aus: Felder des Typs `encrypted` als
+`ApiContext::ENCRYPTED_PLACEHOLDER` (`[encrypted]`), Felder mit `details.personal`
+(„Enthält personenbezogene Daten“, `Field::isPersonal()`; Vorschaubilder erben das
+Kennzeichen ihres Upload-Felds) als `ApiContext::PERSONAL_PLACEHOLDER`
+(`[personal data]`). Bei Dateien wird nur der Dateiname ersetzt, Größe und Typ bleiben.
+`ApiContext::isMasked($colDef)` entscheidet je Feld, `maskedFields($areaId)` liefert
+die geschützten Felder eines Bereichs (Name → Platzhalter) für Stellen, die nur den
+Feldnamen kennen. Maskiert wird in `ApiValues` (`record.info`, Ergebnisse von
+`DatasetApi`), in Listenspalten und Bezeichnungen von `record.search`, in
+Datensatz-Bezeichnungen (Kopf von `record.info`, `recordRef()`, `audit.search`,
+`audit.history`, `trash.list`), im Volltext (sobald ein geschütztes Feld im Bereich ist)
+und im Vorher/Nachher von `record.info` (Reiter `history`) und `audit.history`
+(`AuditDiff::plainChanges()`). Maskiert wird nur die Ausgabe – Lesen und Speichern
+arbeiten intern mit den echten Werten, Arbeitskopien bleiben unberührt. Kommt ein
+Platzhalter als Wert zurück, lassen `record.update`/`create`/`copy` das Feld unverändert
+(Warnung) und `DatasetWriter` überspringt es als unverändert. Suchen nach dem Wert eines
+verschlüsselten Felds (Vergleich über den HMAC) bleibt möglich. `end()` schaltet die
+Maske ab; der Assistent des Moduls Ai setzt sie bei jedem `attach()` – abgeschaltet nur
+mit `ai.decrypt = true` und einem lokalen Anbieter. `maskEncrypted()` /
+`masksEncrypted()` sind die früheren Namen (Aliase).
 
 ## Aufrufen
 
@@ -106,6 +115,7 @@ nur `internal`. Eine offen gebliebene Transaktion wird zurückgerollt.
 | `open_in_backend` | der Benutzer hat den Datensatz selbst noch in einer Eingabemaske offen |
 | `validation` | Eingabeprüfung gescheitert – Einzelheiten in `errors` |
 | `invalid_param` | unbekannte Methode oder Parameter |
+| `personal_data` | der Inhalt ist geschützt (verschlüsselt oder personenbezogen, `ApiContext::maskProtected()`) |
 | `internal` | unerwarteter Fehler |
 
 `errors` ist eine Liste aus `field`, `language` (Code), `label` und `message`
@@ -141,9 +151,17 @@ Backend-Sprache (der Assistent nimmt `en_US`).
 | `record.delete` | `record_id`, `with_childs`, `unlock` | Papierkorb (`deleted`) bzw. Hintergrundprozess (`background`) |
 | `record.restore` | `record_id` | aus dem Papierkorb zurück, wie im Modul Papierkorb; inzwischen vergebene eindeutige Werte (Slug, `unique`) → Prüffehler mit allen Konflikten, nichts wird wiederhergestellt |
 | `record.message` | `record_id`, `to` (Id oder Name), `subject`, `body` | interne Nachricht, der Datensatz ist verlinkt |
-| `record.preview_url` | `record_id`, `language` | Vorschau-Adresse – nur nach `attach()` |
+| `record.preview_url` | `record_id`, `language`, `template` | Vorschau-Adresse – nur nach `attach()`; mit `template` (Id oder `Bereich.name`) durch ein anderes Template, sofern das Frontend es für den Datensatz erlaubt (am Datensatz gewählt, Standard des Bereichs oder `override`) – sonst ein Prüffehler statt einer Adresse, die 404 liefert |
 | `record.batch` | `area_id`, `mode` (`edit`, `move`, `delete`, `thumbnails` – nur Bereiche mit Thumbnail-Feld), Umfang: `ids` \| `filter`/`filterop`/`filtermode` \| `all`; `data`, `relations`, `files`, `parent_id`, `previous_id` (edit – Baumfelder: die Datensätze werden in ihrer bisherigen Reihenfolge ans Ende des Eltern-Datensatzes bzw. hinter den Vorgänger gestellt), `target_area_id`, `mapping`, `auto_map` (move), `simulate`, `background` (`auto`, `yes`, `no`) | `total`, `done`, `failed`, `errors` je Datensatz – bzw. `background.token`; Zusatzrecht „Stapelverarbeitung“ |
 | `record.export_fields` | `area_id`, `type` (`csv`, `docx`), `mode` (DOCX: `translate`, `proofread`) | wählbare Feldschlüssel mit Vorauswahl und Unterfeldern |
+| `record.image` | `record_id`, `field` (Upload- oder Vorschaubild-Feld), `language`, `size` (100–1568) | Bild zum Ansehen: passendes Vorschaubild (mindestens ¾ der gewünschten Größe) oder aus dem Original gerendert (GD, sonst `Magick::renderPreview()`), immer neu kodiert ohne Metadaten als JPEG in `paths.tmp_dir` – `path`, `media_type`, `width`, `height`, `source`; nie das Original. Bei `maskProtected()` für geschützte Felder Fehler `personal_data` |
+| `record.image_edit` | `record_id`, `field` (Upload-Feld), `language`, `rotate`, `gamma`, `crop` ({x, y, w, h} als Anteile), `width`, `height`, `unlock`, `simulate` | Bildbearbeitung wie auf der Infoseite (`ImageEditService`, derselbe Code wie das Backend): aus dem Original, Vorschaubilder neu; Sperre wie die Eingabemaske nur für die Dauer des Aufrufs; Probelauf mit `after` (Größe) und `preview_path` (kleine Vorschau in `paths.tmp_dir`); geschützte Felder: `personal_data` |
+| `record.thumbnail_crop` | `record_id`, `field` (Vorschaubild-Feld), `language`, `crop` (leer = automatisch), `unlock`, `simulate` | Ausschnitt eines Vorschaubilds wie „Ausschnitt festlegen“ – nur bei einem Magick-Konverter mit Zielgröße |
+| `record.import_prepare` | `area_id` (0 = global, Superuser), `handover` (Token von `RecordImport::handover()`) oder `serverfile` (var/upload) | Importdatei in ein Importverzeichnis: `token`, `files` – ohne Quelle die Dateien in var/upload |
+| `record.import_analyze` | `token`, `file`, `area_id`, `settings` (CSV) | ohne Beispielwerte: CSV-Spalten mit Vorschlag, `rows`, `targets`; XML-Kopf, Bereiche, Datensätze; DOCX |
+| `record.import_sample` | `token`, `file`, `area_id`, `mapping` (Spalte → Zielfeld), `rows` (höchstens 20) | Beispielzeilen nach der Zuordnung; bei `maskProtected()` Spalten mit geschütztem Zielfeld als Platzhalter, ohne Zielfeld als `[not imported]` |
+| `record.import` | `token`, `file`, `area_id`, `mode`, `mapping`, `settings`, `header`, `skip`, `limit`, `source_area_id` (XML), `parent_id`, `previous_id`, `force`, `simulate`, `background` | Import über `RecordImport::run()` (Probelauf: `analyze()`, ohne Werteprüfung); Bezeichnungen und Meldungen maskiert; Herkunft im Audit-Log `{Kanal}-import`; danach wird das Importverzeichnis gelöscht |
+| `record.import_global` | `token`, `file`, `areas`, `folder_id`, `instance_id`, `converters`, `simulate`, `background` | XML mit Strukturen wie die globale Maske – Superuser |
 | `record.export` | `area_id`, `type` (`csv`, `docx`, `xml`), Umfang `ids` bzw. `filter` (sonst alle), `fields`, `languages` (CSV: Codes; DOCX: [von, nach], beim Korrekturlesen die Sprachen der Texte – leer = alle), `options` (`header`, `bom`, `separator`, `enclosure`, `eol`; XML: `files`; DOCX: `mode` = `translate` (Vorgabe) oder `proofread` (alle Textfelder, Re-Import je Feld und Sprache), `split` = ein Datensatz je Datei, `thumbnail` = Name eines Thumbnail-Felds, dessen Bild jeden Datensatz kennzeichnet – der Import ignoriert es), `background` | `zip`, `path`, `size`, `records`, `valid_until` – bzw. `background.token`; Rechte wie in der Maske |
 | `record.exports` | – | vorhandene Exportdateien |
 | `system.processes`, `system.process`, `system.process_abort` | `token` | eigene Hintergrundprozesse: `status` (`running`, `finished`, `timeout`, `failed`), `progress`, `message` |
@@ -154,10 +172,11 @@ Backend-Sprache (der Assistent nimmt `en_US`).
 | `language.*`, `status.*`, `instance.*` | `id`, `data`, `with_schema`, `simulate` | Sprachen (list, info, create, update), Status (list, create, update), Instanzen (list, info, update) |
 | `converter.*` | `processor`, `id`, `data`, `simulate` | Prozessoren (Liste knapp, Einstellungen je Prozessor mit `processor_info`); Konverter auflisten (knapp: Bezeichnung, Prozessor, Zielgröße), lesen, anlegen, ändern |
 | `scheduler.*` | `type`, `id`, `data`, `simulate` | Aufgaben lesen, anlegen, ändern (ohne Passwort); `scheduler.run` startet einen Lauf (`token`) |
-| `template.*` | `area_id`, `id`, `data`, `simulate` | Template-Bereiche; Templates lesen (mit Quelltext), anlegen, ändern – Probelauf mit `compile_errors` |
+| `template.*` | `area_id`, `id`, `data`, `simulate` | Template-Bereiche; Templates lesen (mit Quelltext und Zuordnungen `access`), anlegen, ändern – Probelauf mit `compile_errors`; `template.delete` in den Papierkorb, der Probelauf nennt die Verwendungen (`usage`: Bereiche mit Rolle, Websites, Zeitplaner-Aufgaben, Datensätze – `Template::usage()`); `template.access` (`areas`: `area_id` → `default`/`selectable`/`override`, `standalone`, `type`) über `Template::saveAccess()`, nicht genannte Bereiche bleiben |
 | `audit.search` | `action`, `object_type`, `object_id`, `area_id`, `admin_id`, `origin`, `from`, `to` (Y-m-d bzw. Y-m-d H:i, Zeitzone des Benutzers; `to` einschließlich), `search`, `field`, `oldest_first`, `skip`, `limit` | Einträge ohne Werte (`fields` = geänderte Felder), `total`, `next_skip`; zu Datensätzen und Bereichen der heutige Zustand `state` (`active`, `trash`, `purged`) |
 | `audit.history` | `object_id`, `object_type` (Standard `record`), `oldest_first` (Standard true), `skip`, `limit`, `truncate`, `verify` | ganzer Verlauf mit Vorher/Nachher (`AuditDiff::plainChanges()`), auch gelöschter und endgültig gelöschter Datensätze; `object.state` samt `deleted_at`, `expires_at`, `restorable`, `area_in_trash`; `verify` prüft die Hash-Kette (Superuser) |
-| `trash.list` | `all` (Superuser), `search`, `area_id`, `limit` | Papierkorb wie das Modul (Wurzeln je Löschvorgang): Bezeichnung, Bereich, `deleted_at`, `deleted_by`, `children`, `expires_at`; Superuser dazu gelöschte Bereiche und Eingabefelder (`fields`: `field_id`, `name`, `type`, `area`, `counter_field`, `thumbnails`) – Datensätze zurück mit `record.restore`, Felder nur über das Modul |
+| `trash.list` | `all` (Superuser), `search`, `area_id`, `limit` | Papierkorb wie das Modul (Wurzeln je Löschvorgang): Bezeichnung, Bereich, `deleted_at`, `deleted_by`, `children`, `expires_at`; gelöschte Templates (`templates`); Superuser dazu gelöschte Bereiche und Eingabefelder (`fields`: `field_id`, `name`, `type`, `area`, `counter_field`, `thumbnails`) |
+| `trash.restore` | `table` (`record`, `template`, `area`, `field`), `id` | zurück aus dem Papierkorb über `Trash::restore()` – derselbe Weg wie das Modul, nur was `trash.list` dem Benutzer zeigt; Namens- und Wertekonflikte → Prüffehler |
 
 **Audit-Log und Papierkorb:** `audit.*` (Modul Audit, `AuditApi`) prüft für Superuser
 dasselbe Script wie die Oberfläche (`Access::script('Audit', 'index.php')`) und zeigt
@@ -190,11 +209,11 @@ Danach entscheidet der [Assistent](#assistent-zusatzmodul-camindomodule-ai), ob 
 | Stufe | Konstante | Methoden |
 |---|---|---|
 | 0 | `LEVEL_READ` | Lesen, Anlegen, Kopieren, Exportieren – alle nicht genannten |
-| 1 | `LEVEL_CHANGE` | `record.update`, `record.restore`, `record.message`, `system.process_abort`, `scheduler.run` |
-| 2 | `LEVEL_DELETE` | `record.delete` (Papierkorb) |
+| 1 | `LEVEL_CHANGE` | `record.update`, `record.restore`, `trash.restore`, `record.image_edit`, `record.thumbnail_crop`, `record.message`, `system.process_abort`, `scheduler.run` |
+| 2 | `LEVEL_DELETE` | `record.delete`, `template.delete` (Papierkorb) |
 | 3 | `LEVEL_MOVE` | `record.move` – nur über einen Umweg rückgängig zu machen |
-| 4 | `LEVEL_MASS` | `record.batch` |
-| 5 | `LEVEL_ADMIN` | Anlegen und Ändern in der Verwaltung: `area.create/update/copy/access_update`, `field.create/update/convert`, `language.create/update`, `status.create/update`, `instance.update`, `converter.create/update`, `scheduler.create/update`, `template.create/update` |
+| 4 | `LEVEL_MASS` | `record.batch`, `record.import` |
+| 5 | `LEVEL_ADMIN` | Anlegen und Ändern in der Verwaltung: `area.create/update/copy/access_update`, `field.create/update/convert`, `language.create/update`, `status.create/update`, `instance.update`, `converter.create/update`, `scheduler.create/update`, `template.create/update/access`, `record.import_global` |
 
 ### Schreiben
 
